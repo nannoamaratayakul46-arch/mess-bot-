@@ -278,6 +278,8 @@ async function changeGroupAdminStatus(api, action, userID, threadID, options = {
   const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : 12000;
   const attempts = Number.isInteger(options.attempts) ? Math.max(1, options.attempts) : 5;
   const intervalMs = Number.isFinite(options.intervalMs) ? Math.max(0, options.intervalMs) : 600;
+  const expected = rule === "admin";
+  const expectedAdmin = expected;
   let timer;
   let request;
   try {
@@ -292,8 +294,6 @@ async function changeGroupAdminStatus(api, action, userID, threadID, options = {
     throw new Error(String(request.error || "Messenger rejected the group-admin change."));
   }
 
-  const expected = rule === "admin";
-  const expectedAdmin = expected;
   for (let attempt = 0; attempt < attempts; attempt++) {
     const info = await invokeCallbackOrPromise(raw, "getThreadInfo", [groupID], timeoutMs);
     if (isGroupAdmin(info, targetID) === expected) {
