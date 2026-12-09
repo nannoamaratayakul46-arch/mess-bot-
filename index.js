@@ -2,7 +2,7 @@
 
 const { invokeMessengerSend, resolveMessengerIsGroup } = require("./messengerSendRouting");
 const { loadDashboardGroupSettings } = require("./dashboardGroupSettings");
-const { setMessageReactionMqtt, changeGroupMember } = require("./messengerApiCompat");
+const { setMessageReactionMqtt, changeGroupMember, createLegacyGetUserInfoAdapter } = require("./messengerApiCompat");
 const { classifyListenerError, getListenerRecoveryDelayMs, getLoginRetryDelayMs } = require("./messengerRecoveryPolicy");
 const { verifyMessengerProxy, getMessengerProxyUrl, setMessengerProxyEnabled, isMessengerProxyEnabled } = require("./messengerProxy");
 const messengerProxyUsage = require("./messengerProxyUsage");
@@ -2314,14 +2314,7 @@ function installTrafficGovernor(api) {
       }
 
       if (property === "getUserInfo" && rawApi.__eclipseFcaVersion === "2.0.1") {
-        return function guardedLegacyGetUserInfo(userIDs, forceFetchOrCallback, callback) {
-          const forceFetch = typeof forceFetchOrCallback === "boolean" ? forceFetchOrCallback : false;
-          const done = typeof forceFetchOrCallback === "function" ? forceFetchOrCallback : callback;
-          if (typeof done === "function") return rawApi.getUserInfo(userIDs, forceFetch, done);
-          return new Promise((resolve, reject) => {
-            rawApi.getUserInfo(userIDs, forceFetch, (error, value) => error ? reject(error) : resolve(value));
-          });
-        };
+        return createLegacyGetUserInfoAdapter(rawApi);
       }
 
       const value = Reflect.get(target, property, target);
