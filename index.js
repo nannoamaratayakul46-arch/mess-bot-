@@ -102,7 +102,21 @@ const { createDashboardSecurity } = require("./dashboardSecurity");
 const { createDashboardAccessRoutes } = require("./dashboardAccessRoutes");
 const { createSpotifyListeningRooms } = require("./spotifyListeningRooms");
 const { login } = require("ws3-fca");
-const WS3_FCA_PACKAGE_VERSION = String(require("ws3-fca/package.json").version || "unknown");
+const WS3_FCA_PACKAGE_VERSION = (() => {
+  const fs = require("fs");
+  const path = require("path");
+  let directory = path.dirname(require.resolve("ws3-fca"));
+  for (let depth = 0; depth < 6; depth += 1) {
+    try {
+      const metadata = JSON.parse(fs.readFileSync(path.join(directory, "package.json"), "utf8"));
+      if (metadata.name === "ws3-fca") return String(metadata.version || "unknown");
+    } catch {}
+    const parent = path.dirname(directory);
+    if (parent === directory) break;
+    directory = parent;
+  }
+  return "unknown";
+})();
 const { resolveAddressFromHeaders } = require("./reverseGeocode");
 
 const db = require("./db");
@@ -4046,7 +4060,7 @@ app.get(
         id: installedVersion,
         label: "ws3-fca@" + installedVersion,
         installed,
-        selectable: installed,
+        selectable: installed && installedVersion !== "2.0.1",
         status: installed ? "installed" : "missing",
         reason: installed ? "Installed package version detected from the running bot build." : "The installed FCA package version could not be determined.",
       },
