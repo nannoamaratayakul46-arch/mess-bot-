@@ -4072,7 +4072,7 @@ app.get(
       return res.json({
         ok: true,
         package_name: "ws3-fca",
-        installed_version: WS3_FCA_PACKAGE_VERSION,
+        installed_version: selectedMessengerEngineId,
         selected_engine: "ws3-fca@" + selectedVersion,
         active_engine: activeMessengerApi && activeMessengerEngineId ? "ws3-fca@" + activeMessengerEngineId : "unknown",
         runtime_connection: activeMessengerApi ? "connected" : "disconnected",
