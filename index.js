@@ -102,6 +102,21 @@ const { createDashboardSecurity } = require("./dashboardSecurity");
 const { createDashboardAccessRoutes } = require("./dashboardAccessRoutes");
 const { createSpotifyListeningRooms } = require("./spotifyListeningRooms");
 const { login } = require("ws3-fca");
+const WS3_FCA_PACKAGE_VERSION = (() => {
+  const fs = require("fs");
+  const path = require("path");
+  let directory = path.dirname(require.resolve("ws3-fca"));
+  for (let depth = 0; depth < 6; depth += 1) {
+    try {
+      const metadata = JSON.parse(fs.readFileSync(path.join(directory, "package.json"), "utf8"));
+      if (metadata.name === "ws3-fca") return String(metadata.version || "unknown");
+    } catch {}
+    const parent = path.dirname(directory);
+    if (parent === directory) break;
+    directory = parent;
+  }
+  return "unknown";
+})();
 const { resolveAddressFromHeaders } = require("./reverseGeocode");
 
 const db = require("./db");
@@ -4033,6 +4048,71 @@ app.delete("/api/dashboard/photos/:id", requireDashboardAccess, async (req, res)
     return res.status(500).json({ ok: false, error: "Could not delete photo." });
   }
 });
+
+app.get(
+  "/api/dashboard/messenger-engine",
+  requireDashboardAccess,
+  (_req, res) => {
+    const installedVersion = WS3_FCA_PACKAGE_VERSION;
+    const installed = installedVersion !== "unknown";
+    const engines = [
+      {
+        id: installedVersion,
+        label: "ws3-fca@" + installedVersion,
+        installed,
+        selectable: installed && installedVersion !== "2.0.1",
+        status: installed ? "installed" : "missing",
+        reason: installed ? "Installed package version detected from the running bot build." : "The installed FCA package version could not be determined.",
+      },
+      {
+        id: "2.0.1",
+        label: "ws3-fca " + "2.0.1 (legacy)",
+        installed: installedVersion === "2.0.1",
+        selectable: false,
+        status: "blocked",
+        reason: "Legacy 2.0.1 remains blocked until login/session behavior, proxy fail-closed routing and byte accounting, recipient-side delivery, command/API compatibility, and reconnect lifecycle are verified.",
+      },
+    ];
+    return res.json({
+      ok: true,
+      package_name: "ws3-fca",
+      installed_version: installedVersion,
+      active_engine: installed ? "ws3-fca@" + installedVersion : "unknown",
+      runtime_connection: activeMessengerApi ? "connected" : "disconnected",
+      engines,
+      message: "Installed FCA package version was read from the running bot build. No engine hot-swap is performed.",
+    });
+  }
+);
+
+app.post(
+  "/api/dashboard/messenger-engine",
+  requireDashboardAccess,
+  (req, res) => {
+    const requestedVersion = String(req.body?.version || "").trim();
+    const installedVersion = WS3_FCA_PACKAGE_VERSION;
+    if (requestedVersion === "2.0.1") {
+      return res.status(409).json({
+        ok: false,
+        error: "The legacy FCA engine is blocked pending production compatibility verification.",
+      });
+    }
+    if (!installedVersion || installedVersion === "unknown" || requestedVersion !== installedVersion) {
+      return res.status(409).json({
+        ok: false,
+        error: "Only the FCA version installed in this bot build can be verified.",
+        installed_version: installedVersion,
+      });
+    }
+    return res.json({
+      ok: true,
+      verified: true,
+      installed_version: installedVersion,
+      active_engine: "ws3-fca@" + installedVersion,
+      message: "Verified the installed FCA package version. This confirms the current build; it does not hot-swap or restart Messenger.",
+    });
+  }
+);
 
 app.get(
   "/api/dashboard/messenger-proxy/usage",
