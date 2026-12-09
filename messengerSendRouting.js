@@ -41,15 +41,12 @@ function invokeMessengerSend(api, job, callback) {
   const isLegacy = api.__eclipseFcaVersion === "2.0.1";
   try {
     if (isLegacy) {
-      if (job.isGroup === false && typeof api.sendMessageMqtt === "function") {
-        // ws3-fca 2.0.1 uses callback before the optional reply-message ID.
-        result = api.sendMessageMqtt(job.message, job.threadID, finish, job.replyToMessageID || undefined);
-      } else {
-        const args = [job.message, job.threadID, finish];
-        if (job.replyToMessageID || typeof job.isGroup === "boolean") args.push(job.replyToMessageID || null);
-        if (typeof job.isGroup === "boolean") args.push(job.isGroup);
-        result = api.sendMessage(...args);
-      }
+      // The verified 2.0.1 public contract is callback-first sendMessage for
+      // both group and private threads; do not assume the newer MQTT helper.
+      const args = [job.message, job.threadID, finish];
+      if (job.replyToMessageID || typeof job.isGroup === "boolean") args.push(job.replyToMessageID || null);
+      if (typeof job.isGroup === "boolean") args.push(job.isGroup);
+      result = api.sendMessage(...args);
     } else if (job.isGroup === false && typeof api.sendMessageMqtt === "function") {
       // In 3.5.2 the third parameter is replyToMessage, not callback.
       result = api.sendMessageMqtt(job.message, job.threadID, job.replyToMessageID || undefined);
