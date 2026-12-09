@@ -38,50 +38,42 @@ function invokeMessengerSend(api, job, callback) {
   };
 
   let result;
+  const isLegacy = api.__eclipseFcaVersion === "2.0.1";
   try {
-    if (job.isGroup === false && typeof api.sendMessageMqtt === "function") {
+    if (isLegacy) {
+      if (job.isGroup === false && typeof api.sendMessageMqtt === "function") {
+        // ws3-fca 2.0.1 uses callback before the optional reply-message ID.
+        result = api.sendMessageMqtt(job.message, job.threadID, finish, job.replyToMessageID || undefined);
+      } else {
+        const args = [job.message, job.threadID, finish];
+        if (job.replyToMessageID || typeof job.isGroup === "boolean") args.push(job.replyToMessageID || null);
+        if (typeof job.isGroup === "boolean") args.push(job.isGroup);
+        result = api.sendMessage(...args);
+      }
+    } else if (job.isGroup === false && typeof api.sendMessageMqtt === "function") {
       // In 3.5.2 the third parameter is replyToMessage, not callback.
-      result = api.sendMessageMqtt(
-        job.message,
-        job.threadID,
-        job.replyToMessageID || undefined
-      );
+      result = api.sendMessageMqtt(job.message, job.threadID, job.replyToMessageID || undefined);
     } else {
-      // Keep group sends on the standard sendMessage path. Preserve the
-      // legacy <=15-digit private-thread fallback only when callers supplied
-      // no explicit classification; known groups and explicit intent win.
       const threadKey = String(job.threadID == null ? "" : job.threadID);
-      const legacyPrivateFallback =
-        job.isGroup == null && /^\d{6,15}$/.test(threadKey);
+      const legacyPrivateFallback = job.isGroup == null && /^\d{6,15}$/.test(threadKey);
       const isSingleUser = job.isGroup === false || legacyPrivateFallback;
-      result = api.sendMessage(
-        job.message,
-        job.threadID,
-        job.replyToMessageID || undefined,
-        isSingleUser
-      );
+      result = api.sendMessage(job.message, job.threadID, job.replyToMessageID || undefined, isSingleUser);
     }
   } catch (error) {
     finish(error);
     return undefined;
   }
 
-  if (!result || typeof result.then !== "function") {
-    const error = new TypeError("ws3-fca 3.5.2 send API did not return a Promise.");
-    finish(error);
-    return result;
+  if (result && typeof result.then === "function") {
+    return Promise.resolve(result).then(
+      info => { finish(null, info); return info; },
+      error => { finish(error); return undefined; }
+    );
   }
-
-  return Promise.resolve(result).then(
-    info => {
-      finish(null, info);
-      return info;
-    },
-    error => {
-      finish(error);
-      return undefined;
-    }
-  );
+  if (!isLegacy && result === undefined) {
+    finish(new TypeError("ws3-fca 3.5.2 send API did not return a Promise."));
+  }
+  return result;
 }
 
 module.exports = { invokeMessengerSend, resolveMessengerIsGroup };
