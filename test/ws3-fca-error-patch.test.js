@@ -49,7 +49,7 @@ test("ws3-fca 2.0.1 package-root parser preserves exhausted HTTP failure details
   assert.equal(patchSource(patched), patched, "patch must be idempotent");
 
   const sandbox = { module: { exports: {} }, setTimeout };
-  vm.runInNewContext(patched + "\\nmodule.exports = parseAndCheckLogin;", sandbox);
+  vm.runInNewContext(patched + "\nmodule.exports = parseAndCheckLogin;", sandbox);
   const parseAndCheckLogin = sandbox.module.exports;
   const response = {
     statusCode: 500,
@@ -73,7 +73,7 @@ test("ws3-fca 2.0.1 package-root parser preserves exhausted HTTP failure details
 test("ws3-fca non-200 response is not silently returned as an empty result", async () => {
   const patched = patchSource(ws3ParserFixture);
   const sandbox = { module: { exports: {} }, setTimeout };
-  vm.runInNewContext(patched + "\\nmodule.exports = parseAndCheckLogin;", sandbox);
+  vm.runInNewContext(patched + "\nmodule.exports = parseAndCheckLogin;", sandbox);
   await assert.rejects(
     sandbox.module.exports({ jar: {} }, {}, 0)({ statusCode: 404, body: "not found" }),
     error => error.code === "WS3_HTTP_404" && error.statusCode === 404
