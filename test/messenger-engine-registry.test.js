@@ -50,3 +50,15 @@ test("login input shape matches the selected FCA generation", () => {
   assert.deepEqual(buildLoginInput("3.5.2", state), { appState: state });
   assert.throws(() => buildLoginInput("2.0.1", []), /non-empty appState/);
 });
+
+test("installed npm packages expose both expected login entry points", () => {
+  const primary = require("ws3-fca");
+  const legacy = require("ws3-fca-legacy");
+  assert.equal(typeof primary.login, "function");
+  assert.equal(typeof legacy.login, "function");
+  const installed = getEngineStatus();
+  assert.deepEqual(installed.map(engine => [engine.id, engine.installed]), [
+    ["3.5.2", true],
+    ["2.0.1", true],
+  ]);
+});
