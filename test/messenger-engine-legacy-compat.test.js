@@ -4,7 +4,9 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const {
   sendGroupMessage,
+  editMessage,
   setMessageReaction,
+  createLegacyGetUserInfoAdapter,
   setMessageReactionMqtt,
   setGroupTitle,
   changeNickname,
@@ -24,6 +26,10 @@ function callbackApi(extra = {}) {
     sendMessageMqtt(message, threadID, callback, replyToMessageID) {
       extra.pmArgs = [message, threadID, callback, replyToMessageID];
       callback(null, { messageID: "pm-1" });
+    },
+    editMessage(message, messageID, callback) {
+      extra.editArgs = [message, messageID];
+      callback(null, { ok: true });
     },
     setMessageReaction(reaction, messageID, callback) {
       extra.reactionArgs = [reaction, messageID];
@@ -94,6 +100,42 @@ test("legacy traffic send router uses callback-first group and private MQTT sign
   assert.deepEqual(extra.pmArgs.slice(0, 2), ["private", "u-2"]);
   assert.equal(typeof extra.pmArgs[2], "function");
   assert.equal(extra.pmArgs[3], "reply-2");
+});
+
+test("legacy editMessage retains its callback signature", async () => {
+  const extra = {};
+  const api = callbackApi(extra);
+  assert.deepEqual(await editMessage(api, "updated", "m-edit"), { ok: true });
+  assert.deepEqual(extra.editArgs, ["updated", "m-edit"]);
+});
+
+test("legacy getUserInfo supports callback and Promise callers with forceFetch ordering", async () => {
+  const calls = [];
+  const raw = {
+    __eclipseFcaVersion: "2.0.1",
+    getUserInfo(userIDs, forceFetch, callback) {
+      calls.push([userIDs, forceFetch]);
+      callback(null, { [String(userIDs)]: { name: "Legacy user" } });
+    },
+  };
+  const lookup = createLegacyGetUserInfoAdapter(raw);
+  const promiseResult = await lookup("u-1");
+  assert.equal(promiseResult["u-1"].name, "Legacy user");
+  await new Promise((resolve, reject) => {
+    lookup("u-2", (error, value) => {
+      if (error) return reject(error);
+      assert.equal(value["u-2"].name, "Legacy user");
+      resolve();
+    });
+  });
+  await new Promise((resolve, reject) => {
+    lookup("u-3", true, (error, value) => {
+      if (error) return reject(error);
+      assert.equal(value["u-3"].name, "Legacy user");
+      resolve();
+    });
+  });
+  assert.deepEqual(calls, [["u-1", false], ["u-2", false], ["u-3", true]]);
 });
 
 test("legacy reaction methods retain callback signatures", async () => {
