@@ -101,6 +101,32 @@ function rawApi(api) {
   return api && api.__eclipseTrafficRawApi ? api.__eclipseTrafficRawApi : api;
 }
 
+function createLegacyGetUserInfoAdapter(api, timeoutMs = DEFAULT_TIMEOUT_MS) {
+  const raw = rawApi(api);
+  if (typeof raw?.getUserInfo !== "function") {
+    throw new Error("Legacy Messenger getUserInfo API is unavailable.");
+  }
+  return function legacyGetUserInfo(userIDs, forceFetchOrCallback, callback) {
+    const forceFetch = typeof forceFetchOrCallback === "boolean" ? forceFetchOrCallback : false;
+    const done = typeof forceFetchOrCallback === "function" ? forceFetchOrCallback : callback;
+    if (typeof done === "function") return raw.getUserInfo(userIDs, forceFetch, done);
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("Messenger user lookup timed out.")), timeoutMs);
+      timer.unref?.();
+      try {
+        raw.getUserInfo(userIDs, forceFetch, (error, value) => {
+          clearTimeout(timer);
+          if (error) reject(error);
+          else resolve(value);
+        });
+      } catch (error) {
+        clearTimeout(timer);
+        reject(error);
+      }
+    });
+  };
+}
+
 function hasMethod(api, names) {
   const raw = rawApi(api);
   return names.some(name => typeof raw?.[name] === "function");
@@ -382,6 +408,7 @@ module.exports = {
   setMessageReaction,
   setMessageReactionMqtt,
   rawApi,
+  createLegacyGetUserInfoAdapter,
   canSetGroupTitle,
   canChangeNickname,
   canChangeGroupImage,
