@@ -2268,11 +2268,14 @@ function installTrafficGovernor(api) {
         };
       }
 
-      // ws3-fca 3.5.2 reactions return Promises instead of using the legacy
-      // callback parameters. Preserve the callback contract used by bot modules.
+      // Preserve the selected engine's native callback/Promise contract at
+      // this boundary. Legacy 2.0.1 methods still require callback arguments.
       if (property === "setMessageReaction") {
-        return function guardedSetMessageReaction(reaction, messageID, callback) {
+        return function guardedSetMessageReaction(reaction, messageID, callback, isGroup) {
           try {
+            if (rawApi.__eclipseFcaVersion === "2.0.1") {
+              return rawApi.setMessageReaction(reaction, messageID, callback, isGroup);
+            }
             const result = rawApi.setMessageReaction(reaction, messageID);
             if (typeof callback !== "function") return result;
             return Promise.resolve(result).then(
@@ -2289,6 +2292,9 @@ function installTrafficGovernor(api) {
       if (property === "setMessageReactionMqtt") {
         return function guardedSetMessageReactionMqtt(reaction, messageID, threadID, callback) {
           try {
+            if (rawApi.__eclipseFcaVersion === "2.0.1") {
+              return rawApi.setMessageReactionMqtt(reaction, messageID, threadID, callback);
+            }
             const result = rawApi.setMessageReactionMqtt(reaction, messageID, threadID);
             if (typeof callback !== "function") return result;
             if (result && typeof result.then === "function") {
@@ -2297,8 +2303,6 @@ function installTrafficGovernor(api) {
                 error => { callback(error); return undefined; }
               );
             }
-            // 3.5.2 publishes synchronously and returns undefined. Report only
-            // local publish acceptance, never a server-side acknowledgement.
             const published = { published: true, acknowledged: false, transport: "mqtt" };
             callback(null, published);
             return published;
@@ -2306,6 +2310,17 @@ function installTrafficGovernor(api) {
             if (typeof callback === "function") { callback(error); return undefined; }
             throw error;
           }
+        };
+      }
+
+      if (property === "getUserInfo" && rawApi.__eclipseFcaVersion === "2.0.1") {
+        return function guardedLegacyGetUserInfo(userIDs, forceFetchOrCallback, callback) {
+          const forceFetch = typeof forceFetchOrCallback === "boolean" ? forceFetchOrCallback : false;
+          const done = typeof forceFetchOrCallback === "function" ? forceFetchOrCallback : callback;
+          if (typeof done === "function") return rawApi.getUserInfo(userIDs, forceFetch, done);
+          return new Promise((resolve, reject) => {
+            rawApi.getUserInfo(userIDs, forceFetch, (error, value) => error ? reject(error) : resolve(value));
+          });
         };
       }
 
