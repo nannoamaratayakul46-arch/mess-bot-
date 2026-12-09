@@ -4054,25 +4054,36 @@ app.get(
   requireDashboardAccess,
   (_req, res) => {
     const installedVersion = WS3_FCA_PACKAGE_VERSION;
-    const installed = installedVersion !== "unknown";
-    const engines = [
-      {
+    const installed = Boolean(installedVersion && installedVersion !== "unknown");
+    // This control verifies the package included in the running build; it does
+    // not hot-swap dependencies. Any version is selectable only when that exact
+    // version is already installed in this build.
+    const supportedChoices = [
+      { id: "3.5.2", label: "ws3-fca@3.5.2" },
+      { id: "2.0.1", label: "ws3-fca@2.0.1 (legacy)" },
+    ];
+    const engines = supportedChoices.map(engine => {
+      const isInstalled = installed && installedVersion === engine.id;
+      return {
+        ...engine,
+        installed: isInstalled,
+        selectable: isInstalled,
+        status: isInstalled ? "installed" : "not_installed",
+        reason: isInstalled
+          ? "This exact package version is installed in the running bot build. Verification does not change or restart the engine."
+          : "Not included in the running bot build. Install this version in a separate build and redeploy before it can be selected.",
+      };
+    });
+    if (installed && !engines.some(engine => engine.id === installedVersion)) {
+      engines.unshift({
         id: installedVersion,
         label: "ws3-fca@" + installedVersion,
-        installed,
-        selectable: installed && installedVersion !== "2.0.1",
-        status: installed ? "installed" : "missing",
-        reason: installed ? "Installed package version detected from the running bot build." : "The installed FCA package version could not be determined.",
-      },
-      {
-        id: "2.0.1",
-        label: "ws3-fca " + "2.0.1 (legacy)",
-        installed: installedVersion === "2.0.1",
-        selectable: false,
-        status: "blocked",
-        reason: "Legacy 2.0.1 remains blocked until login/session behavior, proxy fail-closed routing and byte accounting, recipient-side delivery, command/API compatibility, and reconnect lifecycle are verified.",
-      },
-    ];
+        installed: true,
+        selectable: true,
+        status: "installed",
+        reason: "This exact package version is installed in the running bot build. Verification does not change or restart the engine.",
+      });
+    }
     return res.json({
       ok: true,
       package_name: "ws3-fca",
@@ -4091,12 +4102,6 @@ app.post(
   (req, res) => {
     const requestedVersion = String(req.body?.version || "").trim();
     const installedVersion = WS3_FCA_PACKAGE_VERSION;
-    if (requestedVersion === "2.0.1") {
-      return res.status(409).json({
-        ok: false,
-        error: "The legacy FCA engine is blocked pending production compatibility verification.",
-      });
-    }
     if (!installedVersion || installedVersion === "unknown" || requestedVersion !== installedVersion) {
       return res.status(409).json({
         ok: false,
