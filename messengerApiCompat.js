@@ -176,11 +176,14 @@ function invokeCompatMethod(api, names, args, label, timeoutMs = DEFAULT_TIMEOUT
       else resolve(value ?? null);
     }
     try {
-      const result = raw[name](...args, finish);
+      const isLegacy = raw.__eclipseFcaVersion === "2.0.1";
+      const result = isLegacy ? raw[name](...args, finish) : raw[name](...args);
       if (result && typeof result.then === "function") {
         result.then(value => finish(null, value), error => finish(error));
       } else if (result !== undefined) {
         finish(null, result);
+      } else if (!isLegacy) {
+        finish(new Error("Messenger API did not return a Promise: " + label));
       }
     } catch (error) {
       finish(error);
@@ -224,8 +227,8 @@ async function changeGroupMember(api, action, userIDs, threadID, options = {}) {
     } finally { if (timeout) clearTimeout(timeout); }
   }
   const legacyMethod = normalizedAction === "add" ? "addUserToGroup" : "removeUserFromGroup";
-  if (typeof raw?.[legacyMethod] !== "function") {
-    throw new Error("This ws3-fca build does not expose a compatible group-membership API.");
+  if (raw?.__eclipseFcaVersion !== "2.0.1" || typeof raw?.[legacyMethod] !== "function") {
+    throw new Error("This ws3-fca build does not expose the gcmember group-membership API.");
   }
   const results = [];
   for (const id of ids) {
@@ -263,8 +266,9 @@ function isGroupAdmin(threadInfo, userID) {
 
 async function changeGroupAdminStatus(api, action, userID, threadID, options = {}) {
   const raw = rawApi(api);
-  if (typeof raw?.gcrule !== "function" && typeof raw?.changeAdminStatus !== "function") {
-    throw new Error("This ws3-fca build does not expose a compatible group-admin API.");
+  const legacyAdminFallback = raw?.__eclipseFcaVersion === "2.0.1" && typeof raw?.changeAdminStatus === "function";
+  if (typeof raw?.gcrule !== "function" && !legacyAdminFallback) {
+    throw new Error("This ws3-fca build does not expose the gcrule group-admin API (or the legacy changeAdminStatus API).");
   }
   if (typeof raw?.getThreadInfo !== "function") throw new Error("Cannot verify group-admin changes: getThreadInfo is unavailable.");
   const normalized = String(action || "").toLowerCase();
