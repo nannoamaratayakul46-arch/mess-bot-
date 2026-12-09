@@ -102,7 +102,6 @@ const { createDashboardSecurity } = require("./dashboardSecurity");
 const { createDashboardAccessRoutes } = require("./dashboardAccessRoutes");
 const { createSpotifyListeningRooms } = require("./spotifyListeningRooms");
 const { getEngineStatus, loadEngine, buildLoginInput } = require("./messengerEngineRegistry");
-const WS3_FCA_PACKAGE_VERSION = getEngineStatus().find(engine => engine.id === "3.5.2")?.installed_version || "unknown";
 let selectedMessengerEngineId = "3.5.2";
 let selectedMessengerLogin = loadEngine("3.5.2").login;
 let activeMessengerEngineId = null;
