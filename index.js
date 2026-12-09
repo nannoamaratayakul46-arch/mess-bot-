@@ -4058,6 +4058,11 @@ app.get(
   requireDashboardAccess,
   async (_req, res) => {
     try {
+      await db.query(`CREATE TABLE IF NOT EXISTS eclipse_dashboard_preferences (
+        preference_key TEXT PRIMARY KEY,
+        preference_value JSONB NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`);
       const { rows } = await db.query(
         "SELECT preference_value FROM eclipse_dashboard_preferences WHERE preference_key = $1 LIMIT 1",
         ["messenger_engine_selected"]
@@ -4098,6 +4103,11 @@ app.post(
       });
     }
     try {
+      await db.query(`CREATE TABLE IF NOT EXISTS eclipse_dashboard_preferences (
+        preference_key TEXT PRIMARY KEY,
+        preference_value JSONB NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`);
       await db.query(
         "INSERT INTO eclipse_dashboard_preferences (preference_key, preference_value, updated_at) VALUES ($1, $2::jsonb, NOW()) ON CONFLICT (preference_key) DO UPDATE SET preference_value = EXCLUDED.preference_value, updated_at = NOW()",
         ["messenger_engine_selected", JSON.stringify(requestedVersion)]
