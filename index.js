@@ -9098,7 +9098,6 @@ async function initializeMessengerSession() {
   // FB_COOKIES fallback in place. attemptLogin() owns the single shared
   // login path so startup and every dashboard login route behave identically.
   await loadPersistedFacebookSessionState();
-  await restoreMessengerSupervisorState();
   try {
     const { rows } = await db.query(
       "SELECT preference_value FROM eclipse_dashboard_preferences WHERE preference_key = $1 LIMIT 1",
@@ -9115,6 +9114,7 @@ async function initializeMessengerSession() {
     dashboardLoginError = "Saved Messenger engine is unavailable in this build; using ws3-fca@3.5.2. " + String(error?.message || error).slice(0, 160);
     console.error("[FCA] " + dashboardLoginError);
   }
+  await restoreMessengerSupervisorState();
   attemptLogin();
 }
 
