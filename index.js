@@ -2,7 +2,7 @@
 
 const { invokeMessengerSend, resolveMessengerIsGroup } = require("./messengerSendRouting");
 const { loadDashboardGroupSettings } = require("./dashboardGroupSettings");
-const { setMessageReactionMqtt, changeGroupMember } = require("./messengerApiCompat");
+const { setMessageReactionMqtt, changeGroupMember, createLegacyGetUserInfoAdapter } = require("./messengerApiCompat");
 const { classifyListenerError, getListenerRecoveryDelayMs, getLoginRetryDelayMs } = require("./messengerRecoveryPolicy");
 const { verifyMessengerProxy, getMessengerProxyUrl, setMessengerProxyEnabled, isMessengerProxyEnabled } = require("./messengerProxy");
 const messengerProxyUsage = require("./messengerProxyUsage");
@@ -101,22 +101,10 @@ const express = require("express");
 const { createDashboardSecurity } = require("./dashboardSecurity");
 const { createDashboardAccessRoutes } = require("./dashboardAccessRoutes");
 const { createSpotifyListeningRooms } = require("./spotifyListeningRooms");
-const { login } = require("ws3-fca");
-const WS3_FCA_PACKAGE_VERSION = (() => {
-  const fs = require("fs");
-  const path = require("path");
-  let directory = path.dirname(require.resolve("ws3-fca"));
-  for (let depth = 0; depth < 6; depth += 1) {
-    try {
-      const metadata = JSON.parse(fs.readFileSync(path.join(directory, "package.json"), "utf8"));
-      if (metadata.name === "ws3-fca") return String(metadata.version || "unknown");
-    } catch {}
-    const parent = path.dirname(directory);
-    if (parent === directory) break;
-    directory = parent;
-  }
-  return "unknown";
-})();
+const { getEngineStatus, loadEngine, buildLoginInput } = require("./messengerEngineRegistry");
+let selectedMessengerEngineId = "3.5.2";
+let selectedMessengerLogin = loadEngine("3.5.2").login;
+let activeMessengerEngineId = null;
 const { resolveAddressFromHeaders } = require("./reverseGeocode");
 
 const db = require("./db");
@@ -2279,11 +2267,14 @@ function installTrafficGovernor(api) {
         };
       }
 
-      // ws3-fca 3.5.2 reactions return Promises instead of using the legacy
-      // callback parameters. Preserve the callback contract used by bot modules.
+      // Preserve the selected engine's native callback/Promise contract at
+      // this boundary. Legacy 2.0.1 methods still require callback arguments.
       if (property === "setMessageReaction") {
-        return function guardedSetMessageReaction(reaction, messageID, callback) {
+        return function guardedSetMessageReaction(reaction, messageID, callback, isGroup) {
           try {
+            if (rawApi.__eclipseFcaVersion === "2.0.1") {
+              return rawApi.setMessageReaction(reaction, messageID, callback, isGroup);
+            }
             const result = rawApi.setMessageReaction(reaction, messageID);
             if (typeof callback !== "function") return result;
             return Promise.resolve(result).then(
@@ -2300,6 +2291,9 @@ function installTrafficGovernor(api) {
       if (property === "setMessageReactionMqtt") {
         return function guardedSetMessageReactionMqtt(reaction, messageID, threadID, callback) {
           try {
+            if (rawApi.__eclipseFcaVersion === "2.0.1") {
+              return rawApi.setMessageReactionMqtt(reaction, messageID, threadID, callback);
+            }
             const result = rawApi.setMessageReactionMqtt(reaction, messageID, threadID);
             if (typeof callback !== "function") return result;
             if (result && typeof result.then === "function") {
@@ -2308,8 +2302,6 @@ function installTrafficGovernor(api) {
                 error => { callback(error); return undefined; }
               );
             }
-            // 3.5.2 publishes synchronously and returns undefined. Report only
-            // local publish acceptance, never a server-side acknowledgement.
             const published = { published: true, acknowledged: false, transport: "mqtt" };
             callback(null, published);
             return published;
@@ -2318,6 +2310,10 @@ function installTrafficGovernor(api) {
             throw error;
           }
         };
+      }
+
+      if (property === "getUserInfo" && rawApi.__eclipseFcaVersion === "2.0.1") {
+        return createLegacyGetUserInfoAdapter(rawApi);
       }
 
       const value = Reflect.get(target, property, target);
@@ -4052,65 +4048,76 @@ app.delete("/api/dashboard/photos/:id", requireDashboardAccess, async (req, res)
 app.get(
   "/api/dashboard/messenger-engine",
   requireDashboardAccess,
-  (_req, res) => {
-    const installedVersion = WS3_FCA_PACKAGE_VERSION;
-    const installed = installedVersion !== "unknown";
-    const engines = [
-      {
-        id: installedVersion,
-        label: "ws3-fca@" + installedVersion,
-        installed,
-        selectable: installed && installedVersion !== "2.0.1",
-        status: installed ? "installed" : "missing",
-        reason: installed ? "Installed package version detected from the running bot build." : "The installed FCA package version could not be determined.",
-      },
-      {
-        id: "2.0.1",
-        label: "ws3-fca " + "2.0.1 (legacy)",
-        installed: installedVersion === "2.0.1",
-        selectable: false,
-        status: "blocked",
-        reason: "Legacy 2.0.1 remains blocked until login/session behavior, proxy fail-closed routing and byte accounting, recipient-side delivery, command/API compatibility, and reconnect lifecycle are verified.",
-      },
-    ];
-    return res.json({
-      ok: true,
-      package_name: "ws3-fca",
-      installed_version: installedVersion,
-      active_engine: installed ? "ws3-fca@" + installedVersion : "unknown",
-      runtime_connection: activeMessengerApi ? "connected" : "disconnected",
-      engines,
-      message: "Installed FCA package version was read from the running bot build. No engine hot-swap is performed.",
-    });
+  async (_req, res) => {
+    try {
+      await db.query(`CREATE TABLE IF NOT EXISTS eclipse_dashboard_preferences (
+        preference_key TEXT PRIMARY KEY,
+        preference_value JSONB NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`);
+      const { rows } = await db.query(
+        "SELECT preference_value FROM eclipse_dashboard_preferences WHERE preference_key = $1 LIMIT 1",
+        ["messenger_engine_selected"]
+      );
+      const selectedVersion = String(rows[0]?.preference_value || selectedMessengerEngineId);
+      const engines = getEngineStatus();
+      return res.json({
+        ok: true,
+        package_name: "ws3-fca",
+        installed_version: selectedMessengerEngineId,
+        selected_engine: "ws3-fca@" + selectedVersion,
+        active_engine: activeMessengerApi && activeMessengerEngineId ? "ws3-fca@" + activeMessengerEngineId : "unknown",
+        runtime_connection: activeMessengerApi ? "connected" : "disconnected",
+        restart_required: selectedVersion !== selectedMessengerEngineId,
+        engines,
+        message: selectedVersion !== selectedMessengerEngineId
+          ? "The selected engine is saved and will activate after the Messenger service restarts."
+          : "Engine selection matches the package loaded by this bot process.",
+      });
+    } catch (error) {
+      console.error("[FCA] Could not load engine selection:", error?.message || error);
+      return res.status(500).json({ ok: false, error: "Could not load Messenger engine selection." });
+    }
   }
 );
 
 app.post(
   "/api/dashboard/messenger-engine",
   requireDashboardAccess,
-  (req, res) => {
+  async (req, res) => {
     const requestedVersion = String(req.body?.version || "").trim();
-    const installedVersion = WS3_FCA_PACKAGE_VERSION;
-    if (requestedVersion === "2.0.1") {
+    const engine = getEngineStatus().find(item => item.id === requestedVersion && item.installed);
+    if (!engine) {
       return res.status(409).json({
         ok: false,
-        error: "The legacy FCA engine is blocked pending production compatibility verification.",
+        error: "That FCA version is not installed in this bot build. Redeploy a build containing it before selecting it.",
+        engines: getEngineStatus(),
       });
     }
-    if (!installedVersion || installedVersion === "unknown" || requestedVersion !== installedVersion) {
-      return res.status(409).json({
-        ok: false,
-        error: "Only the FCA version installed in this bot build can be verified.",
-        installed_version: installedVersion,
+    try {
+      await db.query(`CREATE TABLE IF NOT EXISTS eclipse_dashboard_preferences (
+        preference_key TEXT PRIMARY KEY,
+        preference_value JSONB NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`);
+      await db.query(
+        "INSERT INTO eclipse_dashboard_preferences (preference_key, preference_value, updated_at) VALUES ($1, $2::jsonb, NOW()) ON CONFLICT (preference_key) DO UPDATE SET preference_value = EXCLUDED.preference_value, updated_at = NOW()",
+        ["messenger_engine_selected", JSON.stringify(requestedVersion)]
+      );
+      const restartRequired = requestedVersion !== selectedMessengerEngineId;
+      return res.json({
+        ok: true,
+        selected_engine: "ws3-fca@" + requestedVersion,
+        active_engine: activeMessengerApi && activeMessengerEngineId ? "ws3-fca@" + activeMessengerEngineId : "unknown",
+        restart_required: restartRequired,
+        message: restartRequired
+          ? "Saved. Restart the Messenger Render service to activate ws3-fca@" + requestedVersion + ". The current session was not hot-swapped."
+          : "This engine is already loaded by the current bot build.",
       });
+    } catch (error) {
+      console.error("[FCA] Could not save engine selection:", error?.message || error);
+      return res.status(500).json({ ok: false, error: "Could not save Messenger engine selection." });
     }
-    return res.json({
-      ok: true,
-      verified: true,
-      installed_version: installedVersion,
-      active_engine: "ws3-fca@" + installedVersion,
-      message: "Verified the installed FCA package version. This confirms the current build; it does not hot-swap or restart Messenger.",
-    });
   }
 );
 
@@ -8267,8 +8274,8 @@ function attemptLogin() {
   };
 
   try {
-    const loginResult = login(
-      { appState: loginInput },
+    const loginResult = selectedMessengerLogin(
+      buildLoginInput(selectedMessengerEngineId, loginInput),
       {
         online: true,
         updatePresence: true,
@@ -8530,10 +8537,21 @@ function attemptLogin() {
 
       activeListenerGeneration = thisGeneration;
 
+      // Mark the raw API so the shared adapters can preserve the selected
+      // engine's callback/Promise signatures without guessing from method shape.
+      try {
+        Object.defineProperty(api, "__eclipseFcaVersion", {
+          value: selectedMessengerEngineId,
+          configurable: true,
+        });
+      } catch {
+        try { api.__eclipseFcaVersion = selectedMessengerEngineId; } catch {}
+      }
       // This generation now owns message processing. Any older
       // listener callback will fail the generation check below.
       api = installTrafficGovernor(api) || api;
       activeMessengerApi = api;
+      activeMessengerEngineId = selectedMessengerEngineId;
       const previousMessengerUserID = String(eclipseUserID || "").trim();
 
       try {
@@ -9072,6 +9090,22 @@ async function initializeMessengerSession() {
   // FB_COOKIES fallback in place. attemptLogin() owns the single shared
   // login path so startup and every dashboard login route behave identically.
   await loadPersistedFacebookSessionState();
+  try {
+    const { rows } = await db.query(
+      "SELECT preference_value FROM eclipse_dashboard_preferences WHERE preference_key = $1 LIMIT 1",
+      ["messenger_engine_selected"]
+    );
+    const requestedEngine = String(rows[0]?.preference_value || "3.5.2");
+    const engine = loadEngine(requestedEngine);
+    selectedMessengerEngineId = engine.id;
+    selectedMessengerLogin = engine.login;
+    console.log("[FCA] Loaded selected Messenger engine " + selectedMessengerEngineId + ".");
+  } catch (error) {
+    selectedMessengerEngineId = "3.5.2";
+    selectedMessengerLogin = loadEngine("3.5.2").login;
+    dashboardLoginError = "Saved Messenger engine is unavailable in this build; using ws3-fca@3.5.2. " + String(error?.message || error).slice(0, 160);
+    console.error("[FCA] " + dashboardLoginError);
+  }
   await restoreMessengerSupervisorState();
   attemptLogin();
 }

@@ -26,7 +26,8 @@ function createCall(api, method, buildArgs, timeoutMs = DEFAULT_TIMEOUT_MS) {
 
     try {
       const isTrafficProxy = api.__eclipseTrafficProxy === true;
-      const args = buildArgs(finish, isTrafficProxy);
+      const isLegacy = api.__eclipseFcaVersion === "2.0.1";
+      const args = buildArgs(finish, isTrafficProxy, isLegacy);
       const result = api[method](...args);
       if (result && typeof result.then === "function") {
         result.then(value => finish(null, value), error => finish(error));
@@ -47,8 +48,8 @@ function createCall(api, method, buildArgs, timeoutMs = DEFAULT_TIMEOUT_MS) {
 function sendGroupMessage(api, message, threadID, options = {}) {
   const replyToMessageID = options.replyToMessageID || undefined;
   const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : DEFAULT_SEND_TIMEOUT_MS;
-  return createCall(api, "sendMessage", (finish, isTrafficProxy) => (
-    isTrafficProxy
+  return createCall(api, "sendMessage", (finish, isTrafficProxy, isLegacy) => (
+    isTrafficProxy || isLegacy
       ? [message, String(threadID), finish, replyToMessageID, true]
       : [message, String(threadID), replyToMessageID, false]
   ), timeoutMs);
@@ -56,8 +57,8 @@ function sendGroupMessage(api, message, threadID, options = {}) {
 
 function editMessage(api, message, messageID, options = {}) {
   const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : DEFAULT_TIMEOUT_MS;
-  return createCall(api, "editMessage", (finish, isTrafficProxy) => (
-    isTrafficProxy
+  return createCall(api, "editMessage", (finish, isTrafficProxy, isLegacy) => (
+    isTrafficProxy || isLegacy
       ? [message, String(messageID), finish]
       : [message, String(messageID)]
   ), timeoutMs);
@@ -65,8 +66,8 @@ function editMessage(api, message, messageID, options = {}) {
 
 function setMessageReaction(api, reaction, messageID, options = {}) {
   const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : DEFAULT_TIMEOUT_MS;
-  return createCall(api, "setMessageReaction", (finish, isTrafficProxy) => (
-    isTrafficProxy
+  return createCall(api, "setMessageReaction", (finish, isTrafficProxy, isLegacy) => (
+    isTrafficProxy || isLegacy
       ? [reaction, String(messageID), finish]
       : [reaction, String(messageID)]
   ), timeoutMs);
@@ -79,9 +80,9 @@ function setMessageReactionMqtt(api, reaction, messageID, threadID, options = {}
     return Promise.reject(new Error("Messenger API method unavailable: setMessageReactionMqtt"));
   }
 
-  // ws3-fca 3.5.2 MQTT reaction publishing is synchronous and returns undefined.
-  // For the Traffic Governor proxy, preserve its callback-based queue contract.
-  if (api?.__eclipseTrafficProxy === true) {
+  // 2.0.1 uses an error-first callback; 3.5.2 MQTT publishing is synchronous.
+  // The Traffic Governor proxy also exposes a callback-based queue contract.
+  if (api?.__eclipseTrafficProxy === true || raw?.__eclipseFcaVersion === "2.0.1") {
     const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : DEFAULT_TIMEOUT_MS;
     return createCall(api, "setMessageReactionMqtt", finish =>
       [reaction, String(messageID), String(threadID), finish], timeoutMs);
@@ -98,6 +99,32 @@ function setMessageReactionMqtt(api, reaction, messageID, threadID, options = {}
 
 function rawApi(api) {
   return api && api.__eclipseTrafficRawApi ? api.__eclipseTrafficRawApi : api;
+}
+
+function createLegacyGetUserInfoAdapter(api, timeoutMs = DEFAULT_TIMEOUT_MS) {
+  const raw = rawApi(api);
+  if (typeof raw?.getUserInfo !== "function") {
+    throw new Error("Legacy Messenger getUserInfo API is unavailable.");
+  }
+  return function legacyGetUserInfo(userIDs, forceFetchOrCallback, callback) {
+    const forceFetch = typeof forceFetchOrCallback === "boolean" ? forceFetchOrCallback : false;
+    const done = typeof forceFetchOrCallback === "function" ? forceFetchOrCallback : callback;
+    if (typeof done === "function") return raw.getUserInfo(userIDs, forceFetch, done);
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("Messenger user lookup timed out.")), timeoutMs);
+      timer.unref?.();
+      try {
+        raw.getUserInfo(userIDs, forceFetch, (error, value) => {
+          clearTimeout(timer);
+          if (error) reject(error);
+          else resolve(value);
+        });
+      } catch (error) {
+        clearTimeout(timer);
+        reject(error);
+      }
+    });
+  };
 }
 
 function hasMethod(api, names) {
@@ -159,11 +186,35 @@ async function waitForMqttClient(api, timeoutMs = 15000) {
   });
 }
 
-async function invokeCompatMethod(api, names, args, label) {
+function invokeCompatMethod(api, names, args, label, timeoutMs = DEFAULT_TIMEOUT_MS) {
   const raw = rawApi(api);
   const name = names.find(candidate => typeof raw?.[candidate] === "function");
-  if (!name) throw new Error("Messenger API method unavailable: " + label);
-  return await raw[name](...args);
+  if (!name) return Promise.reject(new Error("Messenger API method unavailable: " + label));
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => finish(new Error("Messenger API timed out: " + label)), timeoutMs);
+    timer.unref?.();
+    function finish(error, value) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (error) reject(error);
+      else resolve(value ?? null);
+    }
+    try {
+      const isLegacy = raw.__eclipseFcaVersion === "2.0.1";
+      const result = isLegacy ? raw[name](...args, finish) : raw[name](...args);
+      if (result && typeof result.then === "function") {
+        result.then(value => finish(null, value), error => finish(error));
+      } else if (result !== undefined) {
+        finish(null, result);
+      } else if (!isLegacy) {
+        finish(new Error("Messenger API did not return a Promise: " + label));
+      }
+    } catch (error) {
+      finish(error);
+    }
+  });
 }
 
 async function setGroupTitle(api, title, threadID) {
@@ -183,34 +234,33 @@ async function changeNickname(api, nickname, threadID, participantID) {
 
 async function changeGroupMember(api, action, userIDs, threadID, options = {}) {
   const raw = rawApi(api);
-  if (typeof raw?.gcmember !== "function") {
-    throw new Error("This ws3-fca build does not expose the gcmember group-membership API.");
-  }
   const normalizedAction = String(action || "").toLowerCase();
   if (!["add", "remove"].includes(normalizedAction)) {
     throw new TypeError("Group membership action must be add or remove.");
   }
-  const ids = Array.isArray(userIDs) ? userIDs.map(String) : String(userIDs || "");
-  if ((Array.isArray(ids) && !ids.length) || (!Array.isArray(ids) && !ids)) {
-    throw new TypeError("At least one group member ID is required.");
-  }
+  const ids = Array.isArray(userIDs) ? userIDs.map(String) : [String(userIDs || "")];
+  if (!ids.length || ids.some(id => !id)) throw new TypeError("At least one group member ID is required.");
   const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : DEFAULT_TIMEOUT_MS;
-  let timeout;
-  try {
-    const result = await Promise.race([
-      Promise.resolve(raw.gcmember(normalizedAction, ids, String(threadID))),
-      new Promise((_, reject) => {
-        timeout = setTimeout(() => reject(new Error("Messenger group membership request timed out.")), timeoutMs);
-        // Keep the deadline referenced so callers and tests always settle.
-      }),
-    ]);
-    if (result?.type === "error_gc" || result?.error) {
-      throw new Error(String(result.error || "Messenger rejected the group membership change."));
-    }
-    return result;
-  } finally {
-    if (timeout) clearTimeout(timeout);
+  if (typeof raw?.gcmember === "function") {
+    let timeout;
+    try {
+      const result = await Promise.race([
+        Promise.resolve(raw.gcmember(normalizedAction, Array.isArray(userIDs) ? ids : ids[0], String(threadID))),
+        new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error("Messenger group membership request timed out.")), timeoutMs); }),
+      ]);
+      if (result?.type === "error_gc" || result?.error) throw new Error(String(result.error || "Messenger rejected the group membership change."));
+      return result;
+    } finally { if (timeout) clearTimeout(timeout); }
   }
+  const legacyMethod = normalizedAction === "add" ? "addUserToGroup" : "removeUserFromGroup";
+  if (raw?.__eclipseFcaVersion !== "2.0.1" || typeof raw?.[legacyMethod] !== "function") {
+    throw new Error("This ws3-fca build does not expose the gcmember group-membership API.");
+  }
+  const results = [];
+  for (const id of ids) {
+    results.push(await invokeCompatMethod(api, [legacyMethod], [id, String(threadID)], legacyMethod, timeoutMs));
+  }
+  return { ok: true, action: normalizedAction, userIDs: ids, threadID: String(threadID), results };
 }
 
 function invokeCallbackOrPromise(api, method, args, timeoutMs = DEFAULT_TIMEOUT_MS) {
@@ -242,7 +292,10 @@ function isGroupAdmin(threadInfo, userID) {
 
 async function changeGroupAdminStatus(api, action, userID, threadID, options = {}) {
   const raw = rawApi(api);
-  if (typeof raw?.gcrule !== "function") throw new Error("This ws3-fca build does not expose the gcrule group-admin API.");
+  const legacyAdminFallback = raw?.__eclipseFcaVersion === "2.0.1" && typeof raw?.changeAdminStatus === "function";
+  if (typeof raw?.gcrule !== "function" && !legacyAdminFallback) {
+    throw new Error("This ws3-fca build does not expose the gcrule group-admin API (or the legacy changeAdminStatus API).");
+  }
   if (typeof raw?.getThreadInfo !== "function") throw new Error("Cannot verify group-admin changes: getThreadInfo is unavailable.");
   const normalized = String(action || "").toLowerCase();
   const rule = normalized === "promote" || normalized === "admin" ? "admin" :
@@ -255,19 +308,22 @@ async function changeGroupAdminStatus(api, action, userID, threadID, options = {
   const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : 12000;
   const attempts = Number.isInteger(options.attempts) ? Math.max(1, options.attempts) : 5;
   const intervalMs = Number.isFinite(options.intervalMs) ? Math.max(0, options.intervalMs) : 600;
+  const expected = rule === "admin";
+  const expectedAdmin = expected;
   let timer;
   let request;
   try {
-    request = await Promise.race([
-      Promise.resolve(raw.gcrule(rule, targetID, groupID)),
-      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("Messenger group-admin request timed out.")), timeoutMs); })
-    ]);
+    request = typeof raw.gcrule === "function"
+      ? await Promise.race([
+          Promise.resolve(raw.gcrule(rule, targetID, groupID)),
+          new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("Messenger group-admin request timed out.")), timeoutMs); })
+        ])
+      : await invokeCompatMethod(api, ["changeAdminStatus"], [groupID, targetID, expectedAdmin], "changeAdminStatus", timeoutMs);
   } finally { if (timer) clearTimeout(timer); }
   if (request?.type === "error_gc_rule" || request?.error) {
     throw new Error(String(request.error || "Messenger rejected the group-admin change."));
   }
 
-  const expected = rule === "admin";
   for (let attempt = 0; attempt < attempts; attempt++) {
     const info = await invokeCallbackOrPromise(raw, "getThreadInfo", [groupID], timeoutMs);
     if (isGroupAdmin(info, targetID) === expected) {
@@ -313,7 +369,7 @@ function parseMessengerResponse(response, label) {
 async function changeGroupImage(api, image, threadID) {
   const raw = rawApi(api);
   if (typeof raw?.changeGroupImage === "function") {
-    return await raw.changeGroupImage(image, String(threadID));
+    return await invokeCompatMethod(api, ["changeGroupImage"], [image, String(threadID)], "changeGroupImage");
   }
   const ctx = raw?.ctx;
   const defaults = raw?.defaultFuncs;
@@ -352,6 +408,7 @@ module.exports = {
   setMessageReaction,
   setMessageReactionMqtt,
   rawApi,
+  createLegacyGetUserInfoAdapter,
   canSetGroupTitle,
   canChangeNickname,
   canChangeGroupImage,
