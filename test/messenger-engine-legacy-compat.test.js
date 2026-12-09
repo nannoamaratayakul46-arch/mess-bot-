@@ -91,15 +91,17 @@ test("legacy traffic send router uses callback-first group and private MQTT sign
   assert.equal(groupResult.messageID, "sent-1");
   assert.equal(extra.sendArgs[4], true);
 
-  let pmResult;
+  let privateResult;
   invokeMessengerSend(api, { message: "private", threadID: "u-2", isGroup: false, replyToMessageID: "reply-2" }, (error, value) => {
     assert.ifError(error);
-    pmResult = value;
+    privateResult = value;
   });
-  assert.equal(pmResult.messageID, "pm-1");
-  assert.deepEqual(extra.pmArgs.slice(0, 2), ["private", "u-2"]);
-  assert.equal(typeof extra.pmArgs[2], "function");
-  assert.equal(extra.pmArgs[3], "reply-2");
+  assert.equal(privateResult.messageID, "sent-1");
+  assert.deepEqual(extra.sendArgs.slice(0, 2), ["private", "u-2"]);
+  assert.equal(typeof extra.sendArgs[2], "function");
+  assert.equal(extra.sendArgs[3], "reply-2");
+  assert.equal(extra.sendArgs[4], false);
+  assert.equal(extra.pmArgs, undefined);
 });
 
 test("legacy editMessage retains its callback signature", async () => {
