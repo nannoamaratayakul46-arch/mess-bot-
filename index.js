@@ -4066,7 +4066,7 @@ app.get(
       },
       {
         id: "2.0.1",
-        label: "ws3-fca 2.0.1 (legacy)",
+        label: "ws3-fca " + "2.0.1 (legacy)",
         installed: installedVersion === "2.0.1",
         selectable: false,
         status: "blocked",
