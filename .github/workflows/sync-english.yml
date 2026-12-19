@@ -7,7 +7,7 @@ on:
 
 permissions:
   contents: write
-
+  pull-requests: write
 concurrency:
   group: sync-english-vocabulary
   cancel-in-progress: false
